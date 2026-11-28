@@ -1,5 +1,6 @@
 # `docker compose up -d db` starts only Postgres for local development.
 # `docker compose up --build` starts Postgres, runs migrations, then starts the API.
+# `docker compose run --rm seed` then loads the demo data (see prisma/demo-data.ts).
 services:
   db:
     image: postgres:16-alpine
@@ -43,6 +44,25 @@ services:
       JWT_ACCESS_SECRET: compose-demo-secret-compose-demo-secret-1234
     ports:
       - '3000:3000'
+
+  # A one-off job, like migrate: it loads the demo data, then exits. It only
+  # fills an empty database, and never runs in production. It uses the migrate
+  # image, which keeps the dev tools the seed runs with (tsx), so the API image
+  # never carries the demo data or its published password.
+  # In the "demo" profile, so `docker compose up` leaves it out; naming it, as
+  # in `docker compose run --rm seed`, runs it.
+  seed:
+    build:
+      context: .
+      target: migrate
+    command: ['/app/node_modules/.bin/tsx', 'prisma/seed.ts']
+    profiles: [demo]
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    environment:
+      DATABASE_URL: postgresql://api:api@db:5432/api_dev
+      JWT_ACCESS_SECRET: compose-demo-secret-compose-demo-secret-1234
 
 volumes:
   pgdata:

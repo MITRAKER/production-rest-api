@@ -11,7 +11,8 @@ export default defineConfig({
     fileParallelism: false,
     coverage: {
       provider: 'v8',
-      include: ['src/**/*.ts'],
+      // The app, and the seed with its demo data.
+      include: ['src/**/*.ts', 'prisma/*.ts'],
       // Generated code, and the entry point that only wires things together
       // and calls listen() (everything it calls is tested through buildApp).
       exclude: ['src/generated/**', 'src/server.ts'],

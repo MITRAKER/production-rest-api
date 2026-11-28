@@ -155,13 +155,16 @@ jobs:
         run: |
           docker build --target runtime --tag production-rest-api:ci .
           docker build --target migrate --tag production-rest-api-migrate:ci .
-      - name: 'Smoke test: migrate, start, then call the API'
+      - name: 'Smoke test: migrate, seed, start, then call the API'
         env:
           DATABASE_URL: postgresql://api:api@localhost:5432/api_smoke
         run: |
-          docker run --rm --network host -e DATABASE_URL production-rest-api-migrate:ci
           JWT_ACCESS_SECRET="$(openssl rand -hex 32)"
           export JWT_ACCESS_SECRET
+          docker run --rm --network host -e DATABASE_URL production-rest-api-migrate:ci
+          # The demo data, loaded the way `docker compose run --rm seed` does.
+          docker run --rm --network host -e DATABASE_URL -e JWT_ACCESS_SECRET \
+            production-rest-api-migrate:ci /app/node_modules/.bin/tsx prisma/seed.ts
           docker run --detach --name api --network host \
             -e DATABASE_URL -e JWT_ACCESS_SECRET production-rest-api:ci
 
@@ -177,6 +180,16 @@ jobs:
             fi
             sleep 1
           done
+
+          # Log in as a demo user, with the password the README gives, and find her workspace.
+          token="$(curl --silent --show-error --fail-with-body \
+            -X POST http://localhost:3000/auth/login \
+            -H 'content-type: application/json' \
+            -d '{"email":"alice@example.com","password":"demo-password"}' \
+            | jq --raw-output .accessToken)"
+          curl --silent --show-error --fail-with-body http://localhost:3000/workspaces \
+            -H "authorization: Bearer ${token}" \
+            | jq --exit-status '.data[] | select(.name == "Acme Inc." and .role == "OWNER")'
 
           curl --silent --show-error --fail-with-body \
             -X POST http://localhost:3000/auth/register \
