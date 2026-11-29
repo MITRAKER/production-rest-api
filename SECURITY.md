@@ -106,6 +106,12 @@ exactly what we want to hear about.
 - **The Docker images** (the API and the migration job) run as a non-root user, are pinned by
   digest and get the latest Alpine security fixes. Neither has npm, npx or yarn, and the API
   image has no development dependencies.
+- **The demo data can't reach production by accident.** Every demo account has the same,
+  published password (`demo-password`), so the seed (`prisma/seed.ts`) refuses to run when
+  `NODE_ENV` is `production`, and only fills a database that has no users yet. It's in the
+  migration image, which real deploys run, so that image sets `NODE_ENV=production`: the seed
+  refuses there unless `NODE_ENV` is changed on purpose, as the local Compose `seed` job does.
+  CI checks that the image refuses on its own. The API image doesn't contain the seed.
 
 ## Known limitations
 

@@ -155,13 +155,26 @@ jobs:
         run: |
           docker build --target runtime --tag production-rest-api:ci .
           docker build --target migrate --tag production-rest-api-migrate:ci .
-      - name: 'Smoke test: migrate, start, then call the API'
+      - name: 'Smoke test: migrate, seed, start, then call the API'
         env:
           DATABASE_URL: postgresql://api:api@localhost:5432/api_smoke
         run: |
-          docker run --rm --network host -e DATABASE_URL production-rest-api-migrate:ci
           JWT_ACCESS_SECRET="$(openssl rand -hex 32)"
           export JWT_ACCESS_SECRET
+          docker run --rm --network host -e DATABASE_URL production-rest-api-migrate:ci
+          # The migration image says NODE_ENV=production, so on its own it refuses to
+          # load the demo data, even into this empty database.
+          refusal="$(docker run --rm --network host -e DATABASE_URL -e JWT_ACCESS_SECRET \
+            production-rest-api-migrate:ci /app/node_modules/.bin/tsx prisma/seed.ts 2>&1 || true)"
+          echo "${refusal}"
+          if ! grep --quiet 'NODE_ENV is production' <<< "${refusal}"; then
+            echo "::error::The migration image ran the seed without being told to"
+            exit 1
+          fi
+          # The demo data, loaded the way `docker compose run --rm seed` does.
+          docker run --rm --network host -e NODE_ENV=development -e DATABASE_URL \
+            -e JWT_ACCESS_SECRET production-rest-api-migrate:ci \
+            /app/node_modules/.bin/tsx prisma/seed.ts
           docker run --detach --name api --network host \
             -e DATABASE_URL -e JWT_ACCESS_SECRET production-rest-api:ci
 
@@ -177,6 +190,16 @@ jobs:
             fi
             sleep 1
           done
+
+          # Log in as a demo user, with the password the README gives, and find her workspace.
+          token="$(curl --silent --show-error --fail-with-body \
+            -X POST http://localhost:3000/auth/login \
+            -H 'content-type: application/json' \
+            -d '{"email":"alice@example.com","password":"demo-password"}' \
+            | jq --raw-output .accessToken)"
+          curl --silent --show-error --fail-with-body http://localhost:3000/workspaces \
+            -H "authorization: Bearer ${token}" \
+            | jq --exit-status '.data[] | select(.name == "Acme Inc." and .role == "OWNER")'
 
           curl --silent --show-error --fail-with-body \
             -X POST http://localhost:3000/auth/register \
@@ -207,3 +230,41 @@ jobs:
           ignore-unfixed: true
           exit-code: '1'
           skip-setup-trivy: true # installed by the step above
+
+  compose:
+    name: Quick start (the README's Docker Compose steps)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start everything, then load the demo data, as the README says
+        run: |
+          docker compose up --build -d
+          docker compose run --rm seed
+      - name: Log in as Alice, with the password the README gives
+        run: |
+          # Bounded wait (Power of Ten rule 2): at most 30 tries, one second apart.
+          for attempt in $(seq 1 30); do
+            if curl --silent --fail http://localhost:3000/health/ready; then
+              echo " <- ready after ${attempt} attempt(s)"
+              break
+            fi
+            if [ "$attempt" -eq 30 ]; then
+              echo "::error::The API did not become ready within 30 seconds"
+              exit 1
+            fi
+            sleep 1
+          done
+          token="$(curl --silent --show-error --fail-with-body \
+            -X POST http://localhost:3000/auth/login \
+            -H 'content-type: application/json' \
+            -d '{"email":"alice@example.com","password":"demo-password"}' \
+            | jq --raw-output .accessToken)"
+          curl --silent --show-error --fail-with-body http://localhost:3000/workspaces \
+            -H "authorization: Bearer ${token}" \
+            | jq --exit-status '.data[] | select(.name == "Acme Inc." and .role == "OWNER")'
+      - name: Container logs
+        if: ${{ always() }}
+        run: docker compose logs

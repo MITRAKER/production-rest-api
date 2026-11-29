@@ -12,7 +12,7 @@ can rebuild it yourself without looking.
 | 4       | Workspaces, members, invitations and role-based permissions         | ✅     |
 | 5       | Projects and tasks: pagination, filtering, sorting                  | ✅     |
 | 6       | Consistent errors, logs and OpenAPI docs                            | ✅     |
-| 7       | Seed data and a recruiter-ready README                              | ⏳     |
+| 7       | Seed data and a recruiter-ready README                              | ✅     |
 
 ---
 
@@ -2470,7 +2470,7 @@ checking that they exist. The fixes came from reading the libraries' code in
 
 - **Rule 2 (every loop has a bound):** `usedSchemasOnly()` follows references in rounds:
   at most one round per schema, and it stops as soon as a round finds nothing new. The test
-  helper that waits for a lock gives up after 100 tries.
+  helper that waits for a lock gives up after 60 tries (about 3 seconds).
 - **Rule 3 (everything has a bound):** a request id from upstream is at most 128
   characters, an id in the path at most 100 (`LIMITS.pathParamChars`, `414` above), and a
   body at most 64 KB (`413`).
@@ -2605,3 +2605,439 @@ error code catalog · RFC 9457 Problem Details · framework errors · OpenAPI ·
 component and `$ref` · `operationId` · security scheme (bearer) · snapshot test ·
 breaking change · request lifecycle and hooks (`onRequest`, `preHandler`) · log bindings ·
 request id (correlation id) · log levels · log redaction · Content-Security-Policy
+
+---
+
+## Chapter 7: Demo data, and a README for a reader in a hurry
+
+### What we built
+
+Two things that make the project easy to try and easy to judge.
+
+**Demo data with one command.** `npm run db:seed` fills an empty database with a small
+company's team and their work (with Docker: `docker compose run --rm seed`):
+
+```
+Demo data loaded: 4 users, 2 workspaces, 4 projects, 42 tasks and 1 pending invitation.
+Log in with the password "demo-password" as:
+  alice@example.com   owner of Acme Inc., member of Wilson Design
+  bob@example.com     admin of Acme Inc.
+  carol@example.com   member of Acme Inc.
+  dave@example.com    owner of Wilson Design
+Then open /docs on the running API: log in with POST /auth/login, and press Authorize.
+```
+
+**A new README**, written for two readers: someone who gives the project 30 seconds (a
+recruiter, say), and the engineer they forward it to, who gives it five minutes and checks
+what it claims. Concept 8 explains how it's built.
+
+### New files
+
+```
+prisma/demo-data.ts              # what the demo holds: the users, workspaces, projects and tasks
+prisma/seed.ts                   # how it's loaded: through the API, behind two guards
+test/seed.test.ts                # the data, the guards, and the README's demo instructions
+docs/images/api-docs.png         # screenshots for the README, taken with the demo data
+docs/images/api-docs-try-it.png
+```
+
+Also changed: `prisma.config.ts` (the seed command), `package.json` (`npm run db:seed`),
+the `Dockerfile` (the migration image says `NODE_ENV=production`), `docker-compose.yml` (a
+`seed` job), CI (the smoke test loads the demo data and logs in as Alice, and a new job runs
+the README's quick start), `invitations.service.ts` (it exports `pending()`), and the
+README, rewritten.
+
+### Concept 1: Three kinds of "seed data"
+
+The rows a fresh database starts with come in three kinds, and they don't belong together:
+
+| Kind           | Example                                 | Where it lives                | In production? |
+| -------------- | --------------------------------------- | ----------------------------- | -------------- |
+| Reference data | countries, plans, the roles of a system | a migration                   | yes            |
+| Demo data      | Acme Inc. and its tasks                 | a seed script                 | never          |
+| Test data      | the team `createTeam()` makes           | each test, made for that test | never          |
+
+This API has no reference data: its fixed lists (roles, statuses, priorities) are enums in
+the schema, created by the migrations. The seed is demo data only, and the tests don't use
+it: each test still makes the data it needs, like the team `createTeam()` builds (chapter 4,
+Concept 11). A test that relied on the demo data would break the day someone renames a demo
+task.
+
+### Concept 2: Through the front door
+
+There are three ways to put rows in a database, from the fastest to the safest:
+
+| Way                                          | Speed         | Which rules apply                             |
+| -------------------------------------------- | ------------- | --------------------------------------------- |
+| SQL `INSERT`, or Prisma's `createMany()`     | fastest       | only the database's: types, keys, constraints |
+| Calling the services (`AuthService`, …)      | fast          | the services' rules, not the routes'          |
+| Sending requests to the API (`app.inject()`) | a few seconds | every rule: the same path as any client       |
+
+The seed takes the third way. It builds the app with `buildApp()` and sends the requests a
+client would: it signs up four users (each password hashed with argon2), creates the
+workspaces, invites the members and accepts each invitation as the invitee, then creates
+the projects and the tasks. `app.inject()` (chapter 1, Concept 7) needs no server and no
+port, so the seed is one command, with or without the API running.
+
+What that buys:
+
+- **The demo data can't be something the API would refuse.** A task assigned to someone
+  outside the workspace, a member who skipped the invitation, a plain-text password: the
+  API answers `400`, `403` or `404`, and the seed stops.
+- **It can't fall behind the rules.** When a rule changes, the seed either still works or
+  fails, and `test/seed.test.ts` runs it on every pull request.
+- **It's the API's first real client.** It writes only through the documented routes. (It
+  reads the database directly twice: to check that it's empty, and to count what it made.)
+
+And what it costs: it can only do what the API can. Every row gets `createdAt` = now (the
+API has no way to backdate), and it isn't one transaction: each request commits its own.
+If one is refused halfway, everything before it stays in the database, and the seed says so
+(`SeedStopped`): "The database now has part of the demo data", then how to start over,
+locally and with Docker (Concept 3).
+
+The data itself lives apart from the code that loads it: `demo-data.ts` says _what_,
+`seed.ts` says _how_. The tasks are a table, one row each, which reads better than 42
+objects:
+
+```ts
+['Write the home page copy', 'IN_PROGRESS', 'HIGH', -2, 'alice'],
+['Review the legal pages with a lawyer', 'TODO', 'MEDIUM', -1, 'alice'],
+```
+
+Its types come from the API's own schemas (`CreateTaskBody['status']`, the roles an
+invitation accepts), so a status the API doesn't know doesn't compile.
+
+### Concept 3: Two guards, because the password is public
+
+Every demo account has the same password, `demo-password`, and the README publishes it.
+Anyone can log in as Alice wherever the demo data exists. So the seed must never run where
+that matters:
+
+1. **Not in production.** `refusalFor()` refuses when `NODE_ENV` is `production`.
+2. **Only into a database with no users.** `refuseUnlessEmpty()` refuses if there is even
+   one user, so demo accounts are never mixed with real ones.
+
+The second guard doesn't make the first one redundant. A production database has no users
+on its first day either, right after its first migration: then only `NODE_ENV` stands
+between it and four accounts with a published password.
+
+A third line of defense is where the seed lives: in `prisma/`, outside `src/`. The API
+image contains only what `tsconfig.build.json` compiles from `src/`, so it carries neither
+the seed nor the password. The seed runs from the migration image, which keeps the
+development tools (`tsx`). Real deploys run that image too (to migrate), so it's the image
+that must say it's production, and it does: `ENV NODE_ENV=production`. There, the seed
+refuses unless it's told otherwise on purpose, as the Compose `seed` job and CI do, with
+`NODE_ENV=development`.
+
+The seed never deletes anything. A seed that starts by emptying the tables is one wrong
+`DATABASE_URL` away from wiping a real database. To start over, you run a command that says
+what it does: `npx prisma migrate reset` locally (it asks first, then deletes everything),
+or `docker compose down -v` with Docker (it deletes the database's volume). The seed's
+messages give both.
+
+Many seeds are _idempotent_ instead: they "upsert" each row by a unique key, so running them
+twice is the same as once. That's a fine choice too, but an upsert quietly merges the demo
+into whatever is already there, and a user who changed a demo password would get it reset.
+Refusing makes the state of the database obvious.
+
+### Concept 4: Data that tells a story
+
+`Task 1`, `Task 2`, `Task 3` shows nothing. Each part of the demo is there to show a feature,
+and `demo-data.ts` says which:
+
+- **Roles:** in Acme Inc., Alice is the owner, Bob an admin and Carol a member.
+- **Tenants:** Alice is also a member of Wilson Design, Dave's workspace. Dave isn't in Acme,
+  so for him its URLs answer `404` (chapter 4, Concept 4).
+- **Invitations:** Erin is invited to Acme but has no account yet: a pending invitation.
+  Like any invitation, it expires after 7 days (`INVITATION_TTL_DAYS`), and the README says
+  so.
+- **Pagination:** "Website relaunch" has 25 tasks, so its list has a second page.
+- **Filters:** every status and priority, due dates past, near and far, one task with no due
+  date, and tasks nobody is assigned to.
+- **Permissions:** each task is created by the person it's assigned to, or by the project's
+  creator when nobody is. So Carol may delete the tasks she created, and gets `403` for the
+  others (chapter 5, Concept 10).
+
+The cast is the tests' cast (chapter 4, Concept 11), grown up: the same four people in the
+same roles, now with surnames and work to do. The names are invented, the emails use
+`example.com` (a domain reserved for examples: mail sent there reaches no one), and the
+titles are the kind a real team writes. A reader follows "Write the home page copy" without
+effort.
+
+### Concept 5: Dates relative to today, everything else fixed
+
+With fixed due dates (`2026-12-10`), the demo would rot: a year later every task would be
+overdue. So a task's due date is a number of days from the day the seed runs:
+`dueInDays: -2` is two days ago. `dayAfter()` counts in whole UTC days, like every date of
+the API (chapter 5, Concept 8).
+
+Everything else is the same on every run: the same users, workspaces and tasks, created one
+request at a time, in the order of the file. (`Promise.all()` would be faster, and would
+create the tasks in a different order each time.)
+
+"Today" is a parameter, not a call to `new Date()` buried inside: `seedDemoData(app, today)`.
+The command passes the real date; the tests pass `2026-12-01`, so they can say exactly
+which tasks are overdue (`2026-11-29` and `2026-11-30`). Passing the clock in, instead of
+reading it inside, is what makes code that depends on time testable.
+
+### Concept 6: A one-off job in Docker Compose
+
+```yaml
+seed:
+  build: { context: ., target: migrate }
+  command: ['/app/node_modules/.bin/tsx', 'prisma/seed.ts']
+  profiles: [demo]
+  depends_on:
+    migrate:
+      condition: service_completed_successfully
+  environment:
+    NODE_ENV: development # the migrate image says production, where the seed refuses
+```
+
+Like `migrate`, `seed` is a job: it runs, then exits. A **profile** keeps it out of
+`docker compose up` (which starts only the services without one), and naming it starts it:
+`docker compose run --rm seed`. `depends_on` makes Compose run the migrations first, and
+`--rm` deletes the job's container when it's done.
+
+The README's Docker instructions are tested too. CI's `compose` job runs them as written:
+`docker compose up --build -d`, then `docker compose run --rm seed`; then it logs in as
+Alice with `curl` and checks that she owns Acme Inc. The smoke test of the images (chapter 3) does the same with `docker run`, after checking that the migration image refuses to seed
+when nobody says otherwise (Concept 3).
+
+### Concept 7: Testing a seed
+
+`test/seed.test.ts` checks three things:
+
+1. **The data is what `demo-data.ts` says.** The counts match (and they're the numbers the
+   README quotes), each demo user logs in with the published password and has the roles the
+   summary lists, and every task of every project has the title, status, priority, due
+   date, assignee and creator the file gives it, in the file's order.
+2. **The stories work.** Dave gets `404` for Acme; "Website relaunch" has 20 tasks on its
+   first page and 5 on the second; the due date filters find the two overdue tasks and the
+   two due this week; Carol deletes her own task and gets `403` for one Alice created; and
+   Erin's invitation, sent by Bob, is pending.
+3. **The guards hold.** In production it refuses; with one user in the database it refuses
+   and changes nothing; with no tables it says to run the migrations; when the API refuses a
+   request (a quota smaller than the demo: `MAX_TASKS_PER_PROJECT=10`), it stops and says
+   what is left; and any other error (a database that doesn't exist) comes out as it is.
+   Both messages say how to start over, locally and with Docker.
+
+The command itself is tested through `runSeed()`, which returns the exit code and the
+message instead of printing them. Only the last block of `seed.ts` runs outside the tests:
+it calls `runSeed()` with the real date, prints the message and sets the exit code. CI runs
+it twice, in the smoke test and in the `compose` job.
+
+A last test keeps the README honest. It reads `README.md` and checks its demo section
+against `demo-data.ts`: the numbers, the password, one row per account with the roles
+`rolesOf()` gives, and how long Erin's invitation lasts. Make Carol an admin in `demo-data.ts`, and the test fails until the
+README says so too (Concept 8).
+
+### Concept 8: A README for a reader in a hurry
+
+A README has two readers, and they don't read it the same way:
+
+- **The 30-second reader**, a recruiter or a hiring manager, reads the first screen and
+  decides whether to go on. They want to know what it is, what it's built with, and whether
+  it works.
+- **The five-minute reader**, the engineer they forward it to, checks what the first screen
+  claims: they run it, read the diagrams, and look for the reasons behind the decisions.
+
+So the README follows that order:
+
+| Part                                                | Answers                                          |
+| --------------------------------------------------- | ------------------------------------------------ |
+| The first lines and the badges                      | What is it, built with what? Do its checks pass? |
+| "What it shows", a screenshot, the tech stack       | What is there to see in it?                      |
+| "Try it in a few minutes" and the demo accounts     | Does it really work? (See for yourself.)         |
+| The two diagrams, "Design decisions and trade-offs" | How is it built, and why that way?               |
+| "Quality and security"                              | What keeps it working?                           |
+| Endpoints, errors, scripts                          | How do I use it?                                 |
+
+The first screen ends with the tech stack, because that's the list a recruiter holds up
+against a job description. Everything below it is for the engineer, who scrolls.
+
+What makes an engineer believe it:
+
+- **Claims you can check.** "Robust" and "production-ready" prove nothing, and a careful
+  reader skips them. "Someone outside a workspace gets `404`" can be checked in two minutes
+  with the demo data. Every highlight is that kind of sentence, and each design decision
+  links to the chapter that explains it.
+- **Show, don't tell.** A screenshot of `/docs`, one of a real request answered with the
+  demo data, and a table that says what to try as each demo user: Carol gets the `403`, and
+  Dave the `404`. Seeing the error you were promised is worth more than reading about it.
+- **Every decision with its cost.** Keyset pagination can't jump to page N; an access token
+  stays valid until it expires, even after a logout. A list of choices with only upsides
+  reads like an advertisement. Naming the price shows the choice was weighed. In the same
+  spirit, the roadmap ends with what isn't built yet: the gaps `SECURITY.md` already lists.
+- **Numbers that stay true.** "Over 350 tests" will still be true after the next pull
+  request, and an exact count wouldn't. The numbers that must be exact, the demo data's, are
+  checked by a test.
+- **Badges that check themselves.** The CI and CodeQL badges show the latest result on
+  `main`, so they can't claim more than the last run.
+
+The diagrams are text, too: Mermaid code blocks, which GitHub draws as diagrams.
+
+```mermaid
+flowchart LR
+    token{"A valid access token?"} -->|no| e401["401: the body is never read"]
+    token -->|yes| input{"Valid params, query and body?"}
+```
+
+A change to a diagram shows in a pull request as a text diff, and anyone can fix it with
+a text editor; a picture would need the tool it was drawn with. GitHub shows a diagram with
+a syntax error as an error box, so before committing, each one was parsed and drawn with
+the Mermaid library.
+
+The README is tested like code:
+
+- `test/seed.test.ts` checks its demo section against `demo-data.ts` (Concept 7);
+- CI runs its quick start as written, `docker compose up` then `run --rm seed`, and logs
+  in as Alice;
+- before committing, every request in "Try it" was sent to a running API with the demo data,
+  and a script checked that every link in it leads to a file and a heading that exist.
+
+It also leaves things out: adjectives, numbers nobody checks, and anything that isn't true
+today. The reviews of earlier chapters kept finding sentences that "said a little more than
+the truth". In a README, that's the most expensive mistake, because the engineer reading it
+is checking exactly those sentences.
+
+### Concept 9: The Power of Ten rules in this chapter
+
+- **Rule 2 (every loop has a bound):** every loop of the seed goes over a fixed list in
+  `demo-data.ts`: 4 users, 2 workspaces with their members and projects, 42 tasks. Nothing
+  waits and nothing retries.
+- **Rule 5 (assertions):** when it's done, the seed counts the users, workspaces, projects,
+  tasks and pending invitations in the database, and checks that they're exactly what
+  `demo-data.ts` describes. A seed that "succeeded" but left something out stops with
+  `seeded {…}, expected {…}`.
+- **Rule 7 (check every return value):** every request's status is checked (`post()`), and
+  every answer the seed reads is parsed with Zod first (`Created`, `SignedUp`, `Invited`):
+  it never takes an `id` or a token out of an answer it hasn't checked.
+- **Rule 8 (no escape hatches):** no type assertion. `signUpEveryone()` collects the
+  sessions in a `Partial<Sessions>`, and an invariant proves that all four are there.
+  `as Sessions` would only have claimed it.
+- **Rule 10 (zero warnings):** `prisma/` is linted and type-checked like `src/`, so the
+  demo data must fit the API's own types: a task status the API doesn't know doesn't
+  compile.
+
+### How we know the tests work
+
+As in chapters 5 and 6, each test was run against the bug it's meant to catch, put in
+`seed.ts` on purpose, one at a time:
+
+| Bug put in on purpose                                | Caught by                                                 |
+| ---------------------------------------------------- | --------------------------------------------------------- |
+| No check that the database is empty                  | the "already has users" test, and the command test        |
+| No check for production                              | the production test                                       |
+| Every task created by the project's creator          | the every-task test, and the "Carol may delete hers" test |
+| Missing tables not explained                         | the "run the migrations first" test                       |
+| Refused requests not noticed (only a `5xx` stops it) | the "stops at the first request" test                     |
+| The pending invitation not sent                      | every test that seeds: the count at the end (Rule 5)      |
+| Every member invited as `MEMBER`                     | every test that seeds: the API refused Bob's invitation   |
+| The tasks created all at once, with `Promise.all()`  | the every-task test                                       |
+| Due dates counted from a fixed day                   | the every-task test, and the due dates test               |
+| Due dates all in the future (`Math.abs()`)           | the every-task test, and the due dates test               |
+| Every task given the priority `MEDIUM`               | the every-task test (before the review, no test)          |
+| Erin invited by the owner instead of Bob             | the pending invitation test                               |
+| A wrong number in the summary                        | the command test                                          |
+| How to start over with Docker left out               | the command test                                          |
+| Any other error turned into a refusal                | the "any other error" test                                |
+
+Two of these were caught by no test written for them. When the pending invitation is
+missing, the count at the end of the seed doesn't match `demo-data.ts`, so every test that
+seeds fails with `seeded {…, "pendingInvitations":0}, expected {…, "pendingInvitations":1}`:
+the invariant is a test that runs every time the seed does, including on your machine. And
+when Bob joins Acme as a member instead of an admin, the API itself refuses him the first
+time he does what only an admin may do: inviting Erin gets `403 FORBIDDEN`, and the seed
+stops there. That's the front door at work (Concept 2): a seed that wrote to the tables
+directly would have loaded that wrong demo without a word.
+
+The README test was checked the same way, with five changes to the README: Carol listed as
+an admin, 40 tasks instead of 42, another password, 24 tasks in "Website relaunch", and 30
+days for Erin's invitation. Each one makes it fail.
+
+### What the review found
+
+Before the pull request, two reviewers went through the step independently: one read the
+code, the other checked every sentence of the docs against it. Each ran things rather than
+only reading, and every finding was checked again before it was fixed:
+
+| Found                                                | What could happen                                                                                                                                                                                                            | Fix                                                                                                                       |
+| ---------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| The production guard couldn't fire where it mattered | The migration image carries the seed, and real deploys run that image, but it didn't set `NODE_ENV`: run there by mistake against a new production database, with no users yet, the seed would have loaded the demo accounts | The image says `NODE_ENV=production`; Compose and CI opt in with `development`, and CI checks that it refuses (Concept 3) |
+| "To start over, run `npx prisma migrate reset`"      | The README's quick start needs only Docker: someone following it has no `npx`                                                                                                                                                | Both messages give both ways, locally and with Docker                                                                     |
+| Erin's invitation expires                            | Seven days after the seed, Bob's step in the README shows an empty list                                                                                                                                                      | The README says so, and the seed counts pending invitations the API's way (`pending()`)                                   |
+| "Over 350 tests run against PostgreSQL"              | Not all of them do: the unit tests of the permission table, of the lint rule and of `invariant()` need no database                                                                                                           | "Every test that needs a database uses a real PostgreSQL, never a mock"                                                   |
+| "CI runs the README's Docker steps"                  | CI ran the same images with `docker run`, never Compose: a broken `docker-compose.yml` would have passed                                                                                                                     | A new job runs the README's commands as written (Concept 6)                                                               |
+
+The reviews also found sentences that said a little more than the truth: the first
+screen's "documents every route at `/docs`" read like the new `docs/` folder, which holds two
+screenshots; "every rule in one file" (some rules, like who may delete a task, are in the
+services); two "Cost" links that led to the wrong section; "it uses the documented routes and
+nothing else" (it reads the database, to check that it's empty and to count); a comment that
+said the tasks are listed in the file's order (the default list is newest first); and a
+test named "overdue, soon, and none" that never checked a task due soon.
+
+The tests got a review of their own afterwards, with the same question as in chapter 6: what
+bug do they let through? They checked the counts, the order of one project's titles and the
+stories, but not each task's fields, so a seed that gave every task the priority `MEDIUM`
+passed all of them. Now one test compares every field of every task with `demo-data.ts`.
+
+The first row is the lesson. The guard had a test, and the test passed:
+`refusalFor({ NODE_ENV: 'production' })` refuses. But it tested the function, not the place
+the function runs. The image that carries the seed never said it was production, so where
+the guard mattered, it would never have fired. And Concept 3 said the second guard covered
+for it, because "a real database always has users": not on its first day, which is exactly
+when a deploy pipeline runs the migration image against it. Two guards that both fail in the
+same situation are one guard. So now CI runs the seed from the image itself, with nothing
+set, and fails unless it refuses: a guard is checked where it actually runs.
+
+### Build it yourself
+
+1. Write `demo-data.ts` first, as data only: two users, one workspace, one project, three
+   tasks. Give the task fields the API's types (`CreateTaskBody['status']`), and try a
+   status that doesn't exist.
+2. Write `post()`: `app.inject()`, then a check of the status. Sign up one user and print
+   what the API answers.
+3. Create the workspace, invite the second user and accept as them. Then make the seed
+   assign a task to someone who isn't a member, and read the API's answer.
+4. Add the due dates with `dayAfter()`, with "today" passed in, and write the test that
+   names the overdue tasks for a fixed day.
+5. Add the two guards, tests first: seed twice, and watch the second run refuse.
+6. Add the count at the end. Then skip one task in the seed's loop, and watch every test
+   fail with `seeded {…}, expected {…}`.
+7. Add the Compose job with `profiles: [demo]`. Run `docker compose up` and check that it
+   doesn't start; then run `docker compose run --rm seed`.
+
+### Exercises
+
+1. **A demo with a history.** Every demo row is created "now", so every task was created in
+   the same few seconds. Real data has weeks of history. What would it take to give the
+   demo a past, and which of Concept 2's guarantees would you give up? Is there a way to
+   keep the front door for everything else?
+2. **A big demo, for performance.** Chapter 5's indexes matter at 100,000 tasks, not 42.
+   Write a generator that makes 100,000 tasks from a fixed random seed. Why must the
+   random numbers be the same on every run? About how long would 100,000 requests through
+   `app.inject()` take, and what would you use instead?
+3. **An idempotent seed.** Rewrite the seed to upsert every row by a unique key (the email,
+   the workspace's name). What happens to a demo user who changed their password? To a task
+   someone deleted? Decide, for each table, what "run it again" should mean.
+4. **One command to start over.** Add `npm run db:demo`, which empties the database and
+   seeds it again. It deletes everything, so: how does it make sure it never runs against
+   a real database? (`NODE_ENV` is one answer; is the host in `DATABASE_URL` another?)
+5. **A public demo.** If the API ran as a public demo, visitors would change and delete
+   the demo data. Design a nightly reset. What happens to the people logged in at that
+   moment, with an access token and a refresh token for users who no longer exist?
+6. **Test the README's commands.** CI's `compose` job runs the README's Docker commands,
+   but they're copied by hand into `ci.yml`: the two can drift. Write a job that takes the shell blocks out of
+   `README.md` and runs them in a fresh runner. What do you do with a command that starts a
+   server and never returns?
+7. **The same README, another reader.** Rewrite the README's first screen for a product
+   manager who will never run the API. What stays, what moves down, and what's missing? Then
+   do it for a security reviewer.
+
+### Words to know
+
+seed data (reference, demo, test) · front door (seeding through the API) · guard ·
+idempotent · upsert · invariant · deterministic data · passing the clock in · Compose
+profile · one-off job · README · badge · trade-off · Mermaid diagram · docs as code
