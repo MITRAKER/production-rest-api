@@ -1,6 +1,13 @@
+import { readFile } from 'node:fs/promises';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import type { FastifyInstance } from 'fastify';
-import { DEMO_PASSWORD, DEMO_USER_KEYS, DEMO_USERS } from '../prisma/demo-data.js';
+import {
+  DEMO_PASSWORD,
+  DEMO_USER_KEYS,
+  DEMO_USERS,
+  DEMO_WORKSPACES,
+  type DemoUser,
+} from '../prisma/demo-data.js';
 import {
   dayAfter,
   expectedSummary,
@@ -11,6 +18,7 @@ import {
   seedDemoData,
   summaryMessage,
 } from '../prisma/seed.js';
+import { loadEnv } from '../src/config/env.js';
 import { buildTestApp, client, registerUser, resetDb } from './helpers.js';
 
 let app: FastifyInstance;
@@ -109,26 +117,54 @@ describe('the seed', () => {
     expect(rest.json<{ data: unknown[] }>().data).toHaveLength(5);
   });
 
-  it('counts due dates from the day it runs: overdue, soon, and none', async () => {
+  it('creates every task as demo-data.ts describes it, one at a time and in its order', async () => {
+    await seedDemoData(app, TODAY);
+    const users = await app.prisma.user.findMany({ select: { id: true, email: true } });
+    const idOf = (user: DemoUser) =>
+      users.find(({ email }) => email === DEMO_USERS[user].email)?.id;
+    // Alice is in both workspaces, so she sees every project.
+    for (const workspace of DEMO_WORKSPACES) {
+      for (const project of workspace.projects) {
+        const { alice, url } = await projectOfAlice(workspace.name, project.name);
+        const res = await alice.get(`${url}/tasks?sort=createdAt&order=asc&limit=100`);
+        const tasks = res.json<{ data: Record<string, unknown>[] }>().data;
+        expect(
+          tasks.map(({ title, status, priority, dueDate, assigneeId, createdById }) => {
+            return { title, status, priority, dueDate, assigneeId, createdById };
+          }),
+          project.name,
+        ).toEqual(
+          project.tasks.map((task) => ({
+            title: task.title,
+            status: task.status,
+            priority: task.priority,
+            dueDate: task.dueInDays === null ? null : dayAfter(TODAY, task.dueInDays),
+            assigneeId: task.assignee === null ? null : idOf(task.assignee),
+            // Created by its assignee, or by the project's creator when nobody is assigned.
+            createdById: idOf(task.assignee ?? project.createdBy),
+          })),
+        );
+      }
+    }
+  });
+
+  it('counts due dates from the day it runs: some tasks are always overdue, some due this week', async () => {
     await seedDemoData(app, TODAY);
     const { alice, url } = await projectOfAlice('Acme Inc.', 'Website relaunch');
-    // Not done, and due before today: the two overdue tasks of demo-data.ts.
-    const overdue = await alice.get(
-      `${url}/tasks?status=TODO,IN_PROGRESS&dueTo=${dayAfter(TODAY, -1)}&sort=dueDate&order=asc`,
-    );
-    const tasks = overdue.json<{ data: { title: string; dueDate: string }[] }>().data;
-    expect(tasks).toEqual([
-      expect.objectContaining({ title: 'Write the home page copy', dueDate: '2026-11-29' }),
-      expect.objectContaining({
-        title: 'Review the legal pages with a lawyer',
-        dueDate: '2026-11-30',
-      }),
+    const notDone = `${url}/tasks?status=TODO,IN_PROGRESS&sort=dueDate&order=asc`;
+    const titlesAndDates = async (query: string) =>
+      (await alice.get(`${notDone}&${query}`))
+        .json<{ data: { title: string; dueDate: string }[] }>()
+        .data.map(({ title, dueDate }) => `${dueDate} ${title}`);
+    // TODAY is 2026-12-01: due before it, and not done.
+    expect(await titlesAndDates(`dueTo=${dayAfter(TODAY, -1)}`)).toEqual([
+      '2026-11-29 Write the home page copy',
+      '2026-11-30 Review the legal pages with a lawyer',
     ]);
-    const all = (await alice.get(`${url}/tasks?limit=100`)).json<{
-      data: { dueDate: string | null; assigneeId: string | null }[];
-    }>().data;
-    expect(all.filter((task) => task.dueDate === null)).toHaveLength(1);
-    expect(all.filter((task) => task.assigneeId === null)).toHaveLength(4);
+    // Due in the next seven days.
+    expect(
+      await titlesAndDates(`dueFrom=${dayAfter(TODAY, 0)}&dueTo=${dayAfter(TODAY, 7)}`),
+    ).toEqual(['2026-12-04 Write the pricing page copy', '2026-12-06 Build the page templates']);
   });
 
   it('creates each task as its assignee: Carol may delete hers, not the others', async () => {
@@ -151,8 +187,9 @@ describe('the seed', () => {
     await seedDemoData(app, TODAY);
     const { alice, url } = await workspaceOfAlice('Acme Inc.');
     const invitations = await alice.get(`${url}/invitations`);
-    expect(invitations.json<{ data: { email: string; role: string }[] }>().data).toEqual([
-      expect.objectContaining({ email: 'erin@example.com', role: 'MEMBER' }),
+    const bob = await app.prisma.user.findUniqueOrThrow({ where: { email: DEMO_USERS.bob.email } });
+    expect(invitations.json<{ data: unknown[] }>().data).toEqual([
+      expect.objectContaining({ email: 'erin@example.com', role: 'MEMBER', invitedById: bob.id }),
     ]);
   });
 
@@ -182,6 +219,9 @@ describe('the seed', () => {
     expect(first.message).toContain(`password "${DEMO_PASSWORD}"`);
     const again = await runSeed(process.env, TODAY);
     expect(again).toEqual({ code: 1, message: expect.stringContaining('already has 4 users.') });
+    // How to start over, both ways the README runs it.
+    expect(again.message).toContain('npx prisma migrate reset');
+    expect(again.message).toContain('docker compose down -v');
   });
 
   it('says to run the migrations first when the tables are missing', async () => {
@@ -206,6 +246,7 @@ describe('the seed', () => {
     expect(result.message).toMatch(/^Seeding stopped: POST \/workspaces\/\S+\/tasks answered 409:/);
     expect(result.message).toContain('LIMIT_REACHED');
     expect(result.message).toContain('part of the demo data');
+    expect(result.message).toContain('To start over');
     expect(await app.prisma.task.count()).toBe(10);
   });
 
@@ -215,6 +256,36 @@ describe('the seed', () => {
     await expect(runSeed({ ...process.env, DATABASE_URL: url.toString() }, TODAY)).rejects.toThrow(
       /no_such_database/,
     );
+  });
+});
+
+describe('the README', () => {
+  it('describes the demo data the seed creates: numbers, accounts, roles, password, invitation', async () => {
+    const readme = await readFile(new URL('../README.md', import.meta.url), 'utf8');
+    const { users, workspaces, projects, tasks } = expectedSummary();
+    expect(readme).toContain(
+      `${String(users)} users, ${String(workspaces)} workspaces, ` +
+        `${String(projects)} projects, ${String(tasks)} tasks`,
+    );
+    const websiteRelaunch = DEMO_WORKSPACES[0]?.projects[0];
+    expect(readme).toContain(
+      `"${String(websiteRelaunch?.name)}" has ${String(websiteRelaunch?.tasks.length)} tasks`,
+    );
+    expect(readme).toContain(`password \`${DEMO_PASSWORD}\``);
+    // Erin's invitation lasts as long as any invitation, by default.
+    const defaults = loadEnv({
+      DATABASE_URL: 'postgresql://db/any',
+      JWT_ACCESS_SECRET: 'x'.repeat(32),
+    });
+    expect(readme).toContain(
+      `invitation expires ${String(defaults.INVITATION_TTL_DAYS)} days after the seed`,
+    );
+    // One row of the demo accounts table per user, with the roles the seed gives them.
+    const lines = readme.split('\n');
+    for (const user of DEMO_USER_KEYS) {
+      const row = lines.find((line) => line.startsWith(`| \`${DEMO_USERS[user].email}\``));
+      expect(row, DEMO_USERS[user].email).toContain(`| ${rolesOf(user)} `);
+    }
   });
 });
 
