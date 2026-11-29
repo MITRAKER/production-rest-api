@@ -46,9 +46,10 @@ services:
       - '3000:3000'
 
   # A one-off job, like migrate: it loads the demo data, then exits. It only
-  # fills an empty database, and never runs in production. It uses the migrate
-  # image, which keeps the dev tools the seed runs with (tsx), so the API image
-  # never carries the demo data or its published password.
+  # fills a database with no users. It uses the migrate image, which keeps the
+  # dev tools the seed runs with (tsx), so the API image never carries the demo
+  # data or its published password. That image sets NODE_ENV=production, where
+  # the seed refuses to run: this local demo job says development on purpose.
   # In the "demo" profile, so `docker compose up` leaves it out; naming it, as
   # in `docker compose run --rm seed`, runs it.
   seed:
@@ -61,6 +62,7 @@ services:
       migrate:
         condition: service_completed_successfully
     environment:
+      NODE_ENV: development
       DATABASE_URL: postgresql://api:api@db:5432/api_dev
       JWT_ACCESS_SECRET: compose-demo-secret-compose-demo-secret-1234
 

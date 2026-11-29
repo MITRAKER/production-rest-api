@@ -27,6 +27,11 @@ RUN npm run build
 # only vulnerabilities Trivy found in this image. Without npx, the Prisma
 # CLI is started directly.
 FROM build AS migrate
+# Real deploys run this image, and it also carries the demo seed
+# (prisma/seed.ts), so it says it's production: the seed refuses to run here
+# unless NODE_ENV is set to something else on purpose, as the Compose "seed"
+# job does. (`prisma migrate deploy` doesn't read NODE_ENV.)
+ENV NODE_ENV=production
 RUN apk upgrade --no-cache \
   && rm -rf /usr/local/lib/node_modules /usr/local/bin/npm /usr/local/bin/npx \
     /usr/local/bin/corepack /usr/local/bin/yarn /usr/local/bin/yarnpkg /opt/yarn-*

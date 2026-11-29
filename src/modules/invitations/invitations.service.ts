@@ -12,8 +12,8 @@ import {
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
-/** "Pending" = not accepted, not revoked, not expired. */
-const pending = () => ({ acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date() } });
+/** "Pending" = not accepted, not revoked, not expired. (The demo seed counts them this way too.) */
+export const pending = () => ({ acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date() } });
 
 export interface InvitationOptions {
   ttlDays: number;

@@ -5,6 +5,7 @@ import { loadEnv, type Env } from '../src/config/env.js';
 import { Prisma } from '../src/generated/prisma/client.js';
 import { isoFromDate } from '../src/lib/dates.js';
 import { invariant } from '../src/lib/invariant.js';
+import { pending } from '../src/modules/invitations/invitations.service.js';
 import {
   DEMO_PASSWORD,
   DEMO_USER_KEYS,
@@ -28,8 +29,8 @@ import {
  *
  * Two guards, because every demo account has the same, published password:
  * it refuses to run in production, and it only fills a database that has no
- * users yet. It never deletes anything: to start over, run
- * `npx prisma migrate reset` (which empties the database) and seed again.
+ * users yet. It never deletes anything: to start over, empty the database
+ * (START_OVER says how) and seed again.
  */
 
 /** The seed won't run, and has written nothing. The message says why and what to do. */
@@ -43,6 +44,13 @@ export class SeedStopped extends Error {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** How to start over, locally and with Docker (README.md, "Try it"): both empty the database. */
+const START_OVER = [
+  'To start over, empty the database (this deletes everything in it), then seed again:',
+  '  locally:     npx prisma migrate reset',
+  '  with Docker: docker compose down -v, then docker compose up --build -d',
+].join('\n');
 
 /** The day `days` days after `today`, as "2026-12-31", counted in UTC like every date of the API. */
 export function dayAfter(today: Date, days: number): string {
@@ -78,8 +86,7 @@ async function post(app: FastifyInstance, url: string, body: object, token?: str
   if (res.statusCode !== 200 && res.statusCode !== 201) {
     throw new SeedStopped(
       `Seeding stopped: POST ${url} answered ${String(res.statusCode)}: ${res.body}\n` +
-        'The database now has part of the demo data. To start over, run ' +
-        '`npx prisma migrate reset` (it deletes everything), then seed again.',
+        `The database now has part of the demo data. ${START_OVER}`,
     );
   }
   return res.json<unknown>();
@@ -141,7 +148,8 @@ async function createProject(
     description: project.description,
   });
   const tasks = `${projects}/${Created.parse(created).id}/tasks`;
-  // One at a time, so the tasks are created (and listed) in the order of demo-data.ts.
+  // One at a time, so the tasks are created in the order of demo-data.ts (and listed in it
+  // with sort=createdAt&order=asc).
   for (const task of project.tasks) {
     // Created by its assignee (their own work), or by the project's creator if nobody is assigned.
     const creator = sessions[task.assignee ?? project.createdBy];
@@ -164,7 +172,7 @@ async function countEverything(app: FastifyInstance): Promise<SeedSummary> {
     app.prisma.workspace.count(),
     app.prisma.project.count(),
     app.prisma.task.count(),
-    app.prisma.invitation.count({ where: { acceptedAt: null, revokedAt: null } }),
+    app.prisma.invitation.count({ where: pending() }),
   ]);
   return { users, workspaces, projects, tasks, pendingInvitations };
 }
@@ -195,8 +203,7 @@ async function refuseUnlessEmpty(app: FastifyInstance) {
   if (users > 0) {
     throw new SeedRefused(
       `The database already has ${count(users, 'user')}. The seed only fills an empty database, ` +
-        'so it never mixes demo accounts with real ones. To start over, run ' +
-        '`npx prisma migrate reset` (it deletes everything), then seed again.',
+        `so it never mixes demo accounts with real ones.\n${START_OVER}`,
     );
   }
 }

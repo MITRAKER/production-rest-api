@@ -15,6 +15,7 @@ import type { CreateTaskBody } from '../src/modules/tasks/tasks.schemas.js';
  *   user can belong to several workspaces, with a different role in each.
  *   Dave isn't in Acme, so for him Acme doesn't exist (404).
  * - Erin is invited to Acme but hasn't signed up yet: a pending invitation.
+ *   Like any invitation, it expires (after 7 days, INVITATION_TTL_DAYS).
  * - "Website relaunch" has 25 tasks: more than one page (20 by default).
  * - The tasks cover every status and priority, due dates in the past, in the
  *   future and none, and tasks nobody is assigned to.
