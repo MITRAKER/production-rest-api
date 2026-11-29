@@ -40,15 +40,23 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Logs: every line logged after the token checks out names the user, reusing a refresh token
   logs a warning, and an `x-request-id` from a proxy is kept when it looks like an id, so one
   id follows a request through every service.
+- Demo data: `npm run db:seed` (or `docker compose run --rm seed`) fills an empty database
+  with a small company's team and work: 4 users with every role, 2 workspaces, 4 projects,
+  42 tasks and a pending invitation. It sends the data through the API itself, so every rule
+  the API enforces applies to it, and due dates count from the day it runs.
 - Quality gates: the strictest TypeScript settings, ESLint with the NASA/JPL "Power of Ten"
   rules (including a custom rule that bans recursion), Prettier, Git hooks (Husky,
   lint-staged, commitlint) and a test coverage threshold.
 - CI/CD with GitHub Actions: formatting, lint, types, tests with coverage, commit message and
-  pull request title checks, dependency audit, a Docker build with a smoke test and Trivy
-  scans, CodeQL, dependency review, OpenSSF Scorecard, Dependabot, and a release workflow that
-  publishes Docker images to GitHub Container Registry.
-- Project documents: contributing guide, security policy, code of conduct, issue and pull
-  request templates, CODEOWNERS, EditorConfig.
+  pull request title checks, dependency audit, a Docker build with a smoke test (migrate,
+  load the demo data, start, log in) and Trivy scans, the README's quick start run with Docker
+  Compose, CodeQL, dependency review, OpenSSF Scorecard, Dependabot, and a release workflow
+  that publishes Docker images to GitHub Container Registry.
+- Project documents: a README that says in its first screen what the API is and what it's
+  built with, shows how to try it with the demo data in a few minutes, and explains how it's
+  built (two diagrams, and the design decisions with what each one costs); a contributing
+  guide, security policy, code of conduct, issue and pull request templates, CODEOWNERS and
+  EditorConfig.
 
 ### Security
 
@@ -76,6 +84,11 @@ project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Error messages never repeat a URL's query string, and the errors Fastify raises before
   routing get an `x-request-id` like every other answer from the API.
 - A test checks that no password or token reaches the logs, even at the `trace` level.
+- The demo seed refuses to run in production, and only fills a database that has no users,
+  because every demo account shares one published password. It runs from the migration
+  image, which says `NODE_ENV=production`, so it refuses there unless told otherwise on
+  purpose (the Compose `seed` job does). The API image carries neither the seed nor its
+  password.
 - Both Docker images are pinned by digest, run on Node.js 26 LTS as a non-root user and get
   the latest Alpine security fixes. Neither ships npm, and the API image leaves out the
   Prisma CLI.

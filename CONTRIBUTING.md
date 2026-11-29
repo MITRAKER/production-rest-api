@@ -37,11 +37,16 @@ cp .env.example .env       # local settings; .env is never committed
 docker compose up -d db    # PostgreSQL 16 with the api_dev and api_test databases
 npm install                # dependencies, plus the Git hooks (through Husky)
 npm run db:migrate         # create the tables in api_dev
+npm run db:seed            # optional: demo users, workspaces, projects and tasks
 npm run dev                # start the API on http://localhost:3000 with auto-reload
 ```
 
 Check that it works: open `http://localhost:3000/health/ready`, then run `npm test` in a second
 terminal.
+
+The seed prints the demo accounts; they all use the password `demo-password` (README.md lists
+them). It only fills a database with no users. To start over with fresh demo data, run
+`npx prisma migrate reset` (it deletes everything in `api_dev`), then `npm run db:seed`.
 
 > **Tip:** Postgres creates the `api_test` database only when its data volume is first created.
 > If the tests say that database doesn't exist, recreate the volume with
@@ -144,18 +149,19 @@ pull request, so skipping the hooks only moves the failure to your PR.
 CI runs these checks on every pull request (see [`.github/workflows`](./.github/workflows)),
 and all of them must pass before merging:
 
-| Check              | Command or tool                     | Passes when                                                                                                           |
-| ------------------ | ----------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
-| Formatting         | `npm run format:check`              | Every file is formatted by Prettier                                                                                   |
-| Lint               | `npm run lint`                      | ESLint reports no errors and no warnings (`--max-warnings 0`)                                                         |
-| Types              | `npm run typecheck`                 | The TypeScript compiler finds no errors in `src`, `test` and `scripts`                                                |
-| Tests and coverage | `npm run test:coverage`             | All tests pass against PostgreSQL 16 and coverage meets the thresholds                                                |
-| Commit messages    | commitlint                          | Every commit follows Conventional Commits                                                                             |
-| Pull request title | commitlint                          | The title follows Conventional Commits (checked again whenever you edit it; not for Dependabot)                       |
-| Dependency audit   | `npm audit`, `npm audit signatures` | No high or critical vulnerability in production dependencies; all signatures valid                                    |
-| Docker images      | `docker build`, smoke test, Trivy   | Both build; one migrates a real database, the other starts and serves requests; no fixable high or critical CVE       |
-| Code scanning      | CodeQL                              | No new security alerts in the code or the workflows                                                                   |
-| Dependency review  | GitHub dependency review            | No added or updated dependency (production or development) has a high-severity vulnerability or an unexpected license |
+| Check              | Command or tool                     | Passes when                                                                                                                                     |
+| ------------------ | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| Formatting         | `npm run format:check`              | Every file is formatted by Prettier                                                                                                             |
+| Lint               | `npm run lint`                      | ESLint reports no errors and no warnings (`--max-warnings 0`)                                                                                   |
+| Types              | `npm run typecheck`                 | The TypeScript compiler finds no errors in `src`, `test`, `prisma`, `scripts`, `eslint-rules` and the config files                              |
+| Tests and coverage | `npm run test:coverage`             | All tests pass against PostgreSQL 16 and coverage meets the thresholds                                                                          |
+| Commit messages    | commitlint                          | Every commit follows Conventional Commits                                                                                                       |
+| Pull request title | commitlint                          | The title follows Conventional Commits (checked again whenever you edit it; not for Dependabot)                                                 |
+| Dependency audit   | `npm audit`, `npm audit signatures` | No high or critical vulnerability in production dependencies; all signatures valid                                                              |
+| Docker images      | `docker build`, smoke test, Trivy   | Both build; one migrates a real database and loads the demo data, the other starts and lets a demo user log in; no fixable high or critical CVE |
+| Quick start        | Docker Compose                      | The README's two commands (`docker compose up --build -d`, `docker compose run --rm seed`) work, and a demo user can log in                     |
+| Code scanning      | CodeQL                              | No new security alerts in the code or the workflows                                                                                             |
+| Dependency review  | GitHub dependency review            | No added or updated dependency (production or development) has a high-severity vulnerability or an unexpected license                           |
 
 `npm run check` runs the first four exactly as CI does, so run it before you push. To fix
 problems quickly, `npm run format` formats everything and `npm run lint:fix` fixes what
@@ -318,6 +324,8 @@ needs it.
    and the `ON DELETE` behavior of new relations.
 5. Commit `schema.prisma` and the new migration folder in the same pull request as the code that
    uses them.
+6. If the change affects what the demo data can hold, update `prisma/demo-data.ts`. The seed
+   sends its data through the API, so `test/seed.test.ts` fails if the demo data breaks a rule.
 
 The tests need no extra step: `globalSetup` applies new migrations to `api_test`. In Docker
 Compose and in deployments, the `migrate` image runs `prisma migrate deploy` before the API
