@@ -4,7 +4,7 @@
 
 # ---- Stage 1: build ----------------------------------------------------
 # Has dev dependencies (TypeScript, Prisma CLI) needed only to compile.
-FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS build
+FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS build
 WORKDIR /app
 # Git hooks are for developers' machines, not for image builds.
 ENV HUSKY=0
@@ -49,7 +49,7 @@ RUN npm prune --omit=dev --omit=optional
 
 # ---- Stage 4: run ------------------------------------------------------
 # Only compiled JS and production dependencies: smaller and safer image.
-FROM node:26-alpine@sha256:6bd9ab43c0ec0190ca7b2d193906cb8b7edf6e7f4afa43ddeccd6452710bffb5 AS runtime
+FROM node:26-alpine@sha256:86e5f875d14818ce8131f24a3e8936c20694140045b8f03b645e60534852424e AS runtime
 WORKDIR /app
 ENV NODE_ENV=production
 # Hardening: install the latest Alpine security fixes, then remove npm,
