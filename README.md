@@ -17,6 +17,9 @@ interactive documentation of every route at `/docs`.
 > 📘 New to the code? Read [LEARNING.md](./LEARNING.md): it explains every step, the design
 > decisions and the concepts behind them.
 
+> **Why it's built this way:** [the story behind the build](#the-story-behind-the-build)
+> covers the thinking, the tools I chose and the ones I passed on, and what I learned.
+
 ## What it shows
 
 - **Permissions for teams.** Owner, admin and member roles in shared workspaces, with the
@@ -392,6 +395,89 @@ Not built yet, as [SECURITY.md](./SECURITY.md#known-limitations) and LEARNING.md
 - [SECURITY.md](./SECURITY.md): how to report a vulnerability, and the defenses in place
 - [CHANGELOG.md](./CHANGELOG.md): what changed in each release
 - [CODE_OF_CONDUCT.md](./CODE_OF_CONDUCT.md): how we work together
+
+## The story behind the build
+
+### Why I built it
+
+Most tutorial APIs stop at "create, read, update, delete" for one user. The
+interesting problems start when people share things: who may see a
+workspace, what happens when two owners leave at the same instant, how to
+page through ten thousand tasks without slowing down, and how to keep the
+documentation from lying about the code. I built a team task tracker to work
+through those problems the way a production team would, with the reasons
+written down.
+
+### How I thought about it
+
+Seven steps, each a chapter in [LEARNING.md](LEARNING.md): the skeleton,
+authentication, the engineering standards, workspaces and roles, projects and
+tasks, errors and documentation, and demo data with this README. The
+[design decisions and trade-offs](#design-decisions-and-trade-offs) above list
+what each choice cost.
+
+Two habits ran through all of it. **Write the rule down, then prove it
+holds under pressure**: "a workspace always has an owner" has a race test that
+fails every time without the lock. And **test against the real thing**: every
+test that needs a database uses a real PostgreSQL, because a mock can say yes
+to a query that Postgres refuses.
+
+### The tools I chose, and the ones I didn't
+
+| Need                | I chose                                                                                                                       | I passed on                    | Why                                                                                                                                                                                                          |
+| ------------------- | ----------------------------------------------------------------------------------------------------------------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Web framework       | Fastify 5                                                                                                                     | Express                        | Schemas built in (validation and serialization from one description), plugins with clear scope, async handlers, and structured logging with pino out of the box                                              |
+| Database            | PostgreSQL with Prisma 7                                                                                                      |                                | A typed client catches typos at compile time. Postgres gives me transactions, advisory locks and the indexes keyset pagination needs                                                                         |
+| Validation and docs | Zod schemas, one per route, doing four jobs                                                                                   | Hand-written OpenAPI           | The same schema validates the request, types the handler, strips fields the answer doesn't list (so a password hash can't slip out) and generates the OpenAPI document, so `/docs` can't drift from the code |
+| Passwords           | argon2id                                                                                                                      | Fast hashes such as SHA-256    | Fast hashes let a GPU try billions of guesses against a leaked database. argon2id is slow and memory-hard on purpose                                                                                         |
+| Sessions            | 15-minute JWT access tokens and random refresh tokens, stored as hashes and rotated on every use                              | Long-lived JWTs alone          | Access tokens are checked without a database query; refresh tokens can be revoked, and reusing an old one ends the session                                                                                   |
+| Pagination          | Keyset (cursor) pagination with the id as a tiebreaker                                                                        | `OFFSET`                       | Page 126 costs what page 1 costs, and rows added in the meantime don't shift the pages. The cost: no "jump to page N" and no total count                                                                     |
+| Concurrency         | Transactions plus advisory locks, shared for task writes and exclusive for membership changes, always taken in the same order | Checking in code, then writing | Check-then-act races (TOCTOU) are real: two owners leaving at once can leave a workspace with none                                                                                                           |
+| Errors              | One error format with a `code` from a fixed list, checked against the documented schema before it's sent                      | RFC 9457 problem details       | A code is a promise clients can switch on. The cost is a format of this API's own, which the README says openly                                                                                              |
+| Tests               | Vitest against a real Postgres, 90% line coverage gate                                                                        | Mocked database                | Mocks can lie                                                                                                                                                                                                |
+| Code standard       | ESLint with the NASA/JPL "Power of Ten" rules, Prettier, commitlint                                                           |                                | Every input string and array has a maximum, no promise is left floating, and every function fits on a screen                                                                                                 |
+
+### Trade-offs I accepted
+
+- **An access token stays valid until it expires, even after a logout.** That
+  is the price of checking it without a database query; the 15-minute
+  lifetime bounds it.
+- **Two workspaces whose ids hash to the same lock number may wait for each
+  other.** Slower, never wrong.
+- **Outsiders get `404`, members without the role get `403`.** Someone outside
+  a workspace can't even learn it exists.
+- **Some things aren't built yet, and the README says so:** email
+  verification, invitation emails, password reset, and a cleanup job for used
+  tokens.
+
+### What I learned
+
+- **Libraries get it almost right.** The generated OpenAPI had duplicate
+  schemas, lost examples next to a `$ref`, and trailing-slash routes. I found
+  them by reading the generated document and the page, and the fixes came
+  from reading the libraries' code in `node_modules`.
+- **Race tests must fail without the fix.** Each lock was removed once on
+  purpose to prove its test catches the race.
+- **Security is mostly about ids.** Every id in a URL is part of the lookup,
+  so a task id from another workspace is simply not found. That closes IDOR,
+  the most common API vulnerability.
+
+### Skills this project shows
+
+**Hard skills:** TypeScript (strictest settings) on Node.js, Fastify, REST
+API design (nested resources, status codes, error contracts), PostgreSQL
+(transactions, advisory locks, indexes for keyset pagination), Prisma,
+authentication and authorization (argon2id, JWT, refresh token rotation,
+RBAC, multi-tenancy), OpenAPI 3.1, Vitest, Docker, CI/CD with GitHub Actions
+(CodeQL, Trivy, npm audit, dependency review, OpenSSF Scorecard, a test of
+this README's quick start), and tagged releases to GitHub Container Registry.
+
+**Soft skills:** thinking like an attacker and like a concurrent user, writing
+every trade-off down with its cost, being upfront about what isn't built, and
+writing documentation for a reader in a hurry.
+
+I built this with Claude Code as a pair programmer. I set the direction, made
+the design calls, reviewed every change and held it to the checks above.
 
 ## License
 
